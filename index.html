@@ -1946,6 +1946,7 @@
     <!-- Global Alert & Recovery Banners -->
     <div id="globalAlertsContainer" class="space-y" style="margin-bottom:12px;"></div>
     <div id="migrationRecoveryBanner" class="notice-banner warn hidden" role="alert" style="margin-bottom:12px;"></div>
+    <div id="bankBanner" class="notice-banner hidden" style="margin-bottom:12px;"></div>
     <div id="backupReminderBanner" class="notice-banner hidden" style="margin-bottom:12px;">
       <span id="backupReminderText">Back up your financial records to a file.</span>
       <div style="display:flex;gap:6px;">
@@ -2333,6 +2334,12 @@
         </div>
       </section>
 
+      <section class="card space-y" id="bankMessagesCard">
+        <div><h3 class="section-title">💬 Bank messages</h3><p class="section-sub">Share a bank SMS to PayPulse, or copy it and paste it here. PayPulse fills in the entry and you confirm it.</p></div>
+        <div class="small-muted" id="bankCardState"></div>
+        <div class="grid-2 keep-2col"><button type="button" class="btn-primary" id="bankPasteBtn">Paste a bank SMS</button><button type="button" class="btn-secondary" id="bankWaitingBtn">Check now</button></div>
+      </section>
+
       <!-- 3. Pay Cycle, Preferences & UPI Settings -->
       <section class="card space-y">
         <h3 class="section-title">Pay cycle &amp; preferences</h3>
@@ -2441,7 +2448,8 @@
   <div id="universalAddSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="addSheetTitle">
     <div class="sheet-card space-y">
       <div class="flex-between">
-        <h2 id="addSheetTitle" class="section-title" style="font-size:16px;">Add transaction</h2>
+        <h2 id="addSheetTitle" class="section-title" style="font-size:16px;flex:1;">Add transaction</h2>
+        <button type="button" class="btn-secondary" id="txFromSmsBtn" style="min-height:44px;padding:4px 12px;font-size:12.5px;margin-right:8px;">💬 From SMS</button>
         <button type="button" class="btn-secondary" data-action="close-top-sheet" aria-label="Close sheet" style="min-width:44px;min-height:44px;padding:0;">✕</button>
       </div>
 
@@ -3183,6 +3191,9 @@
           source: String(rawTx.source || 'migrated'),
           receiptId: String(rawTx.receiptId || (rawTx.hasReceipt ? rawTx.id : '')),
           bankText: rawTx.bankText,
+          bankRef: rawTx.bankRef,
+          payeeId: rawTx.payeeId,
+          gapKey: rawTx.gapKey,
           createdAt: Number(rawTx.createdAt || rawTx.timestampMs || Date.now()),
           updatedAt: Number(rawTx.updatedAt || Date.now())
         });
@@ -4143,6 +4154,10 @@
           source: String(raw.source || 'manual'),
           receiptId: String(raw.receiptId || ''),
           ...(raw.bankText ? { bankText: String(raw.bankText).slice(0, 220) } : {}),
+          // From a bank message: payment reference, who it was (to recognise them next time), and which gap it fills
+          ...(raw.bankRef ? { bankRef: String(raw.bankRef).slice(0, 40) } : {}),
+          ...(raw.payeeId ? { payeeId: String(raw.payeeId).slice(0, 80) } : {}),
+          ...(raw.gapKey ? { gapKey: String(raw.gapKey).slice(0, 90) } : {}),
           createdAt: Number(raw.createdAt || Date.now()),
           updatedAt: Number(raw.updatedAt || Date.now())
         };
@@ -5366,7 +5381,7 @@
             x.purpose = known ? known.purpose : (who || e.desc.slice(0, 40));
             x.category = known ? known.category : e.kind === 'RECEIVED' ? (/refund|reversal|cashback/i.test(e.desc) ? 'Refund & Cashback' : 'Salary & Income') : 'Other';
           }
-          const dup = take(e, t => t.bankText === e.desc && t.date === e.date) || take(e, t => !t.bankText && near(t, e) <= 1 && (t.kind === e.kind || t.kind === 'TRANSFER' || (out(e) && t.kind === 'LENT')));
+          const dup = take(e, t => /\d{8}/.test(t.bankRef || '') && e.desc.toUpperCase().includes(t.bankRef)) || take(e, t => t.bankText === e.desc && t.date === e.date) || take(e, t => !t.bankText && near(t, e) <= 1 && (t.kind === e.kind || t.kind === 'TRANSFER' || (out(e) && t.kind === 'LENT')));
           if (dup) { dup.used = true; x.note = 'Already in PayPulse'; }
           else if (e.kind === 'RECEIVED' && salary > 0 && (Math.abs(e.amount - salary) <= salary * 0.05 || /\bsal(ary)?\b/i.test(e.desc))) x.note = 'Your salary is already set in Plan';
           x.pick = !x.note;
@@ -5378,6 +5393,171 @@
     // -------------------------------------------------------------------------
     // 11C. QR CODE (for UPI requests), made on the phone. Byte mode, error level M, up to 213 characters.
     // -------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
+    // 11C. BANK MESSAGES: reads the text of a bank SMS (shared, pasted or passed on by the phone).
+    //      The text itself is never stored: only amount, payee, reference number and balance.
+    // -------------------------------------------------------------------------
+    PayPulse.sms = {
+      BANKS: [['TMB', /\bTMB\b|TMBANK|TMBLNK|tamil ?nad mercantile/i], ['Kotak', /kotak/i], ['Axis', /axis ?b(?:an)?k|\baxis\b/i], ['HDFC', /hdfc/i], ['ICICI', /icici/i], ['SBI', /\bSBI\b|state bank/i], ['Indian Bank', /indian bank|\bINDBNK\b/i], ['IOB', /\bIOB\b|indian overseas/i], ['Canara', /canara/i]],
+      BRANDS: [[/jio/, 'Jio', 'Bills & Utilities'], [/airtel/, 'Airtel', 'Bills & Utilities'], [/bsnl/, 'BSNL', 'Bills & Utilities'], [/tneb|tangedco|tnpdcl/, 'TNEB', 'Bills & Utilities'], [/swiggy/, 'Swiggy', 'Food & Dining'], [/zomato/, 'Zomato', 'Food & Dining'], [/bigbasket/, 'BigBasket', 'Groceries'], [/blinkit|grofers/, 'Blinkit', 'Groceries'], [/zepto/, 'Zepto', 'Groceries'], [/dmart/, 'DMart', 'Groceries'], [/amazon/, 'Amazon', 'Shopping'], [/flipkart/, 'Flipkart', 'Shopping'], [/myntra/, 'Myntra', 'Shopping'], [/meesho/, 'Meesho', 'Shopping'], [/irctc/, 'IRCTC', 'Transport'], [/redbus/, 'redBus', 'Transport'], [/olacabs|olamoney/, 'Ola', 'Transport'], [/uber/, 'Uber', 'Transport'], [/rapido/, 'Rapido', 'Transport'], [/indianoil|iocl|hpcl|bpcl/, 'Fuel', 'Transport'], [/netflix/, 'Netflix', 'Entertainment'], [/hotstar/, 'Hotstar', 'Entertainment'], [/spotify/, 'Spotify', 'Entertainment'], [/bookmyshow/, 'BookMyShow', 'Entertainment'], [/apollo/, 'Apollo', 'Health & Medical'], [/pharmeasy/, 'PharmEasy', 'Health & Medical']],
+      VERB: /\b(debited|credited|sent|spent|paid|received|withdrawn|deposited|refunded|reversed|transferred|used)\b/i,
+      AMOUNT: /(?:\brs\.?|\binr|₹)\s*\.?\s*(\d[\d,]*(?:\.\d{1,2})?)/gi,
+      norm: s => String(s || '').replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n').trim(),
+      num: s => Math.round(Number(String(s).replace(/,/g, '')) * 100) / 100,
+
+      isOtp(t) { return /\b\d{4,8}\b\s*(?:is|-)\s*(?!debited|credited)(?:your|the|an?)?[^.\n]{0,60}\b(?:otp|one.?time|password|passcode|verification code|code|pin)\b/i.test(t) || /\b(?:otp|one.?time.?pass(?:word|code)|verification code|passcode)\b[^.\n]{0,40}?(?:\bis\b|:)\s*\d{4,8}\b/i.test(t); },
+      amountOf(t) {
+        this.AMOUNT.lastIndex = 0; let m;
+        while ((m = this.AMOUNT.exec(t))) { if (!/\b(bal(?:ance)?|limit|lmt|avl|avbl|avail(?:able)?|outstanding)\b[^.;\n]{0,24}$/i.test(t.slice(Math.max(0, m.index - 34), m.index))) return this.num(m[1]); }
+        m = t.match(/\b(?:debited|credited)\s+(?:by|with|for)\s+(\d[\d,]*\.\d{1,2})\b/i); return m ? this.num(m[1]) : 0;
+      },
+
+      // One text can hold several messages (copied together)
+      split(text) {
+        const out = [], start = /(?<=TMB|[a-z.])(?=Your A\/c No)|(?=\b(?:your a\/?c|your account|sent rs|received rs|(?:rs\.?|inr|₹)\s?[\d,.]+\s+(?:is |has been |was )?(?:debited|credited|sent|paid|spent|received|withdrawn))\b)/i;
+        let head = '';
+        this.norm(text).split(/\n\s*\n/).flatMap(p => p.split(start)).map(p => p.trim()).filter(Boolean).forEach(p => {
+          const full = this.amountOf(p) > 0 && this.VERB.test(p);
+          if (full || this.isOtp(p) || this.amountOf(p) > 0) { out.push((head + ' ' + p).trim()); head = ''; }
+          else if (out.length && !this.isOtp(out[out.length - 1]) && !/^(dear|hi|hello|alert)\b/i.test(p)) out[out.length - 1] += '\n' + p;
+          else head = (head + ' ' + p).trim();
+        });
+        if (head) out.push(head);
+        return out;
+      },
+
+      when(t, at, sent) {
+        const pats = [/\b\d{1,2}[-\/.]\d{1,2}[-\/.](?:\d{4}|\d{2})\b/g, /\b\d{1,2}[-\/ ]?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-\/ ,']*(?:\d{4}|\d{2})\b/gi, /\b\d{4}-\d{2}-\d{2}\b/g];
+        const C = PayPulse.calculations, today = C.getTodayIso(), got = at && sent ? new Date(at) : null;
+        for (const p of pats) for (const m of t.matchAll(p)) {
+          const date = PayPulse.statements.parseDate(m[0]); if (!date || date > C.addDaysIso(today, 1)) continue;
+          const c = t.slice(m.index + m[0].length, m.index + m[0].length + 16).match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]m)?/i) || t.match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]m)?\b/i);
+          let h = c ? Number(c[1]) : 0; if (c && c[3]) h = h % 12 + (/p/i.test(c[3]) ? 12 : 0);
+          if (c && h < 24 && Number(c[2]) < 60) return { date, time: `${pad2(h)}:${c[2]}`, exact: true, dated: true };
+          if (got && PayPulse.recurring.isoOf(at) === date) return { date, time: `${pad2(got.getHours())}:${pad2(got.getMinutes())}`, exact: true, dated: true };
+          return { date, time: '12:00', exact: false, dated: true };
+        }
+        if (got) return { date: PayPulse.recurring.isoOf(at), time: `${pad2(got.getHours())}:${pad2(got.getMinutes())}`, exact: true, dated: false };
+        return { date: today, time: new Date().toTimeString().slice(0, 5), exact: false, dated: false };
+      },
+
+      nameOf(vpa, info) {
+        const low = `${vpa} ${info}`.toLowerCase(), brand = this.BRANDS.find(b => b[0].test(low.replace(/@.*?(?=\s|$)/, '')));
+        if (brand) return { name: brand[1], category: brand[2], sure: true };
+        const tidy = s => s.toLowerCase().replace(/(^|[\s.&(])([a-z])/g, (m, a, b) => a + b.toUpperCase()).trim().slice(0, 40);
+        if (/[a-z]{3}/i.test(info)) return { name: tidy(info), sure: true };
+        const local = vpa.split('@')[0].replace(/^(paytm|gpay|bharatpe|phonepe|pinelabs|razorpay|vyapar)[-._]?/i, '').replace(/[-._]?\d+$/, '').replace(/[-._]+/g, ' ').trim();
+        // "q10203040", "paytmqr2810...", phone numbers: no name inside, so show the ID itself
+        return /^[a-z][a-z ]{2,}$/i.test(local) && !/^(qr|q|vpa|upi|merchant|pay)$/i.test(local) ? { name: tidy(local), sure: true } : { name: vpa || '', sure: false };
+      },
+
+      // -> { ok:true, dir:'OUT'|'IN', amount, date, time, ... } or { ok:false, why }
+      parse(raw, meta = {}) {
+        const t = this.norm(raw), flat = t.replace(/\s+/g, ' '), no = why => ({ ok: false, why, text: flat });
+        if (this.isOtp(flat)) return no('otp');
+        const v = flat.match(this.VERB), amount = this.amountOf(flat);
+        if (/\b(?:will|shall|to) be (?:auto.?)?(?:debited|deducted|paid|credited)\b|\b(?:is|has|have) request(?:ed|ing)\b|\bcollect request\b/i.test(flat) || (!v && /\b(?:due (?:on|date|by)|(?:total|min(?:imum)?|amount) due)\b/i.test(flat))) return no('later');
+        if (!v || !amount) return no(amount ? 'offer' : 'unknown');
+        const dir = /^(credited|received|deposited|refunded|reversed)$/i.test(v[1]) ? 'IN' : 'OUT';
+        if (dir === 'OUT' && /\b(failed|declined|unsuccessful|not successful|could not be|was not processed|insufficient)\b/i.test(flat)) return no('failed');
+        const acc = (flat.match(/(?:\ba\/?c|\bacct?|\baccount|\bcard)\s*(?:no\b\.?|number|ending(?: in| with)?)?\s*[:.]?\s*[x*.]*\s?(\d{3,6})\b/i) || [])[1];
+        // An advert has amounts and words like "received" too, but no account, reference or UPI ID
+        const vpa = ((flat.match(/[a-z0-9][\w.\-]{1,}@[a-z][a-z0-9]{1,}\b(?!\.(?:com|in|co|net|org|bank)\b)/i) || [])[0] || '').toLowerCase();
+        const up = flat.match(/\b(?:UPI|IMPS|NEFT|RTGS|ACH|POS|ECOM)\/(?:[A-Z0-9]{2,5}\/)?(\w{6,22})\/([^\/\n]{2,40}?)(?=\/|\s+(?:not you|avl|bal|sms|call|if not)|[.,;](?:\s|$)|\s-|$)/i);
+        const ref = (up && /\d{6}/.test(up[1]) ? up[1] : (flat.match(/\b(?:upi|imps|neft|rtgs|rrn|utr|ref(?:erence)?|txn)\b[^0-9@\n]{0,18}?\b([a-z]{0,6}\d{8,18})\b/i) || [])[1] || '').toUpperCase();
+        if (!acc && !ref && !vpa) return no('offer');
+        const plain = flat.replace(/\S+@\S+/g, ' '), tail = plain.slice(-46), bank = (this.BANKS.find(b => b[1].test(meta.from || '')) || this.BANKS.find(b => b[1].test(tail)) || this.BANKS.find(b => b[1].test(plain.replace(/\b[A-Z]{3,6} a\/c linked/gi, ''))) || [''])[0];
+        const balM = flat.match(/bal(?:ance)?\b[^.;₹]{0,40}?(?:\brs\.?|\binr|₹)\s*\.?\s*(\d[\d,]*(?:\.\d{1,2})?)/i) || flat.match(/bal(?:ance)?\b[^\da-z]{0,6}(?:is)?[^\da-z]{0,4}(\d[\d,]*\.\d{1,2})/i), balance = balM && !/limit/i.test(balM[0]) ? this.num(balM[1]) : null;
+        if (!ref && balance === null && /\b(offers?|apply|pre.?approved|eligible|click|t&c|up ?to|win|get (?:rs|inr|flat))\b/i.test(flat)) return no('offer');
+        const info = up ? up[2].trim() : vpa ? '' : ((flat.match(dir === 'OUT' ? /\b(?:to|at|towards)\s+([A-Za-z][\w &.'*-]{2,38}?)(?=\s+(?:on|dt|thru|via|ref|upi|avl|bal|using|from|not)\b|[.,;(]|$)/ : /\b(?:from|by)\s+([A-Za-z][\w &.'*-]{2,38}?)(?=\s+(?:on|dt|thru|via|ref|upi|avl|bal|to|not)\b|[.,;(]|$)/) || [])[1] || '');
+        const atm = dir === 'OUT' && (/withdrawn/i.test(v[1]) || /\bATM\b|cash (?:wdl|withdrawal)/i.test(flat)), who = atm ? { name: 'Cash withdrawal', sure: true } : this.nameOf(vpa, /^(your|a\/c|ac|acct|account|vpa|upi|bank|kotak|axis|tmb|block)\b/i.test(info) ? '' : info);
+        const w = this.when(t, meta.at, meta.from);
+        let h = 5381; for (const c of flat) h = (h * 33 ^ c.charCodeAt(0)) >>> 0;
+        return {
+          ok: true, dir, amount, ...w, bank, acc: acc ? acc.slice(-4) : '', vpa, ref: ref || 'M' + h.toString(36).toUpperCase(), realRef: Boolean(ref), balance, who, text: flat,
+          mode: atm ? 'Cash' : vpa || /\bupi\b/i.test(flat) ? 'UPI' : /\bcard\b/i.test(flat) ? 'Card' : 'Bank',
+          payeeId: vpa || (who.sure ? who.name.toUpperCase() : ''), refund: dir === 'IN' && /\b(refund|refunded|revers(?:al|ed)|cashback)\b/i.test(flat), cardBill: dir === 'IN' && /\bcredit card\b/i.test(flat)
+        };
+      },
+
+      // Adds "what is it", and what is already known
+      prepare(list) {
+        const S = PayPulse.state, C = PayPulse.calculations, T = S.transactions, salary = Number(S.settings.fixedIncomeAmount) || 0, trail = new Map((S.settings.bankTrail || []).map(x => [x.k, x]));
+        const used = new Set(), out = [], names = new Map();
+        for (let i = T.length - 1; i >= 0; i--) if (T[i].merchant) names.set((T[i].kind === 'RECEIVED' ? 'IN' : 'OUT') + T[i].merchant.toUpperCase(), T[i]);
+        list.forEach(m => {
+          const OUT = m.dir === 'OUT', twin = out.find(o => o.ref === m.ref);
+          if (twin) { // the same payment again, or the other side of it: from one of your accounts to another
+            if (twin.dir !== m.dir && m.realRef && (twin.bank + twin.acc) !== (m.bank + m.acc)) { twin.kind = 'TRANSFER'; twin.category = 'Transfer'; twin.pick = !twin.note; twin.other = m; twin.hint = `Left ${twin.dir === 'OUT' ? twin.bank : m.bank}, arrived in ${twin.dir === 'OUT' ? m.bank : twin.bank}`; }
+            twin.ids.push(...m.ids); return;
+          }
+          const x = { ...m, name: m.who.name || (OUT ? 'Bank payment' : 'Money received'), note: '', hint: '', person: '' };
+          const learnt = (m.payeeId && T.find(t => t.payeeId === m.payeeId && (OUT ? t.kind !== 'RECEIVED' : t.kind === 'RECEIVED'))) || names.get(m.dir + x.name.toUpperCase());
+          const rule = OUT ? PayPulse.imports.applyRulesToRow({ description: `${x.name} ${m.vpa}`, merchant: x.name, amount: m.amount, kind: 'SPENT' }) : {};
+          if (OUT) {
+            x.kind = 'SPENT'; x.category = m.who.category || 'Other'; x.purpose = '';
+            if (rule.matchedRuleId) Object.assign(x, { kind: rule.kind, category: rule.category, purpose: rule.purpose });
+            if (learnt) { Object.assign(x, { name: learnt.merchant || x.name, kind: learnt.kind, category: learnt.category, purpose: learnt.purpose, person: learnt.personName }); x.hint = 'Same as last time'; }
+            else if (!m.who.sure && m.vpa) x.hint = 'New: give it a name once, PayPulse remembers it';
+          } else {
+            x.kind = m.refund ? 'REFUND' : ''; x.category = '';
+            if (learnt && !m.refund) { x.name = learnt.merchant || x.name; x.kind = C.isRefundTransaction(learnt) ? 'REFUND' : 'INCOME'; x.hint = 'Same as last time'; }
+            const owe = C.computeMoneyOwed().people, hit = owe.find(p => p.name.length > 2 && x.name.toUpperCase().includes(p.name.toUpperCase())) ;
+            const maybe = !hit && !x.kind && owe.find(p => Math.abs(p.amountOwed - m.amount) < 0.01);
+            if (maybe) { x.person = maybe.name; x.hint = `${maybe.name} owes you exactly this much`; }
+            if (hit && !m.refund) { x.kind = 'BACK'; x.person = hit.name; x.hint = `${hit.name} owes you ${formatINR(hit.amountOwed)}`; }
+          }
+          const free = t => !used.has(t.id), day = t => Math.abs(C.diffDays(t.date, m.date));
+          const same = T.find(t => free(t) && (t.bankRef === m.ref || (m.realRef && (t.bankText || '').toUpperCase().includes(m.ref))));
+          if (same) {
+            used.add(same.id); const sameSide = same.kind === 'TRANSFER' || (same.kind === 'RECEIVED') !== OUT;
+            if (sameSide) x.note = 'Already in PayPulse';
+            else { x.mergeId = same.id; x.kind = 'TRANSFER'; x.hint = 'The other half of a payment you already have: saved as a transfer between your accounts'; }
+          } else if ((trail.get(m.ref) || {}).h) x.note = trail.get(m.ref).h === 1 ? 'Already in PayPulse' : 'You left this one out before';
+          else {
+            const typed = T.find(t => free(t) && !t.bankRef && !t.bankText && t.source !== 'gap' && Math.abs(t.amount - m.amount) < 0.01 && day(t) <= 1 && (OUT ? t.kind !== 'RECEIVED' : t.kind === 'RECEIVED' || t.kind === 'TRANSFER'));
+            if (typed) { used.add(typed.id); x.typedId = typed.id; x.note = `You already typed this: ${typed.merchant || typed.purpose}`; }
+            else if (!OUT && salary > 0 && (Math.abs(m.amount - salary) <= salary * 0.05 || /\bsal(?:ary)?\b/i.test(m.text))) x.note = 'Your salary is already set in Plan';
+            else if (m.cardBill) x.note = 'Looks like your card bill payment';
+          }
+          x.pick = !x.note && Boolean(x.kind);
+          out.push(x);
+        });
+        return out;
+      },
+
+      // ---------- balance check: money that moved without a message ----------
+      point: (m, h) => ({ k: m.ref, a: `${m.bank || 'Bank'} ${m.acc}`.trim(), t: `${m.date}T${m.time}`, ...(m.exact ? {} : { u: 1 }), s: m.dir === 'OUT' ? -m.amount : m.amount, ...(m.balance === null ? {} : { b: m.balance }), ...(h ? { h } : {}) }),
+      remember(points) {
+        const s = PayPulse.state.settings, map = new Map((s.bankTrail || []).map(p => [p.k + p.a, p]));
+        points.forEach(p => map.set(p.k + p.a, { ...(map.get(p.k + p.a) || {}), ...p }));
+        s.bankTrail = [...map.values()].sort((a, b) => a.t.localeCompare(b.t)).slice(-600);
+      },
+      gaps(extra = []) {
+        const S = PayPulse.state, C = PayPulse.calculations, all = new Map(); [...(S.settings.bankTrail || []), ...extra].forEach(p => all.set(p.k + p.a, p));
+        const acc = {}; all.forEach(p => { if (/\d/.test(p.a)) (acc[p.a] = acc[p.a] || []).push(p); });
+        const r2 = n => Math.round(n * 100) / 100, out = [], ignored = new Set(S.settings.bankIgnored || []), since = C.addDaysIso(C.getTodayIso(), -45);
+        Object.entries(acc).forEach(([a, list]) => {
+          const rest = list.sort((x, y) => x.t.localeCompare(y.t)); let bal = null, sum = 0, prev = null;
+          while (rest.length) { // within the same minute (or a day without clock times) take the one that follows from the balance
+            const f = rest[0], can = rest.filter(p => p.t === f.t || (p.t.slice(0, 10) === f.t.slice(0, 10) && (p.u || f.u)));
+            const p = (bal !== null && can.find(c => c.b !== undefined && Math.abs(bal + sum + c.s - c.b) < 0.01)) || (bal === null && can.length > 1 && can.find(c => c.b !== undefined && can.some(o => o !== c && o.b !== undefined && Math.abs(c.b + o.s - o.b) < 0.01) && !can.some(o => o !== c && o.b !== undefined && Math.abs(o.b + c.s - c.b) < 0.01))) || f;
+            rest.splice(rest.indexOf(p), 1); sum = r2(sum + p.s);
+            if (p.b === undefined) continue;
+            if (bal !== null) { const d = r2(bal + sum - p.b); if (Math.abs(d) >= 1) out.push({ key: `${prev.k}>${p.k}`, acc: a, out: d > 0, amount: Math.abs(d), from: prev.t, to: p.t }); }
+            bal = p.b; sum = 0; prev = p;
+          }
+        });
+        return out.filter(g => g.to.slice(0, 10) >= since && !ignored.has(g.key)).map(g => {
+          // What you typed yourself in those days (not cash, no bank reference) may explain it
+          const typed = S.transactions.filter(t => !t.bankRef && t.paymentMode !== 'Cash' && t.date >= g.from.slice(0, 10) && t.date <= g.to.slice(0, 10) && (g.out ? t.kind !== 'RECEIVED' : t.kind === 'RECEIVED' || t.kind === 'TRANSFER')).slice(0, 12);
+          let done = false; for (let m = 1; m < 1 << typed.length && !done; m++) { let s = 0; for (let i = 0; i < typed.length; i++) if (m >> i & 1) s += typed[i].amount; done = Math.abs(s - g.amount) < 0.01; }
+          const filled = r2(typed.filter(t => t.gapKey === g.key).reduce((s, t) => s + t.amount, 0));
+          return { ...g, left: r2(g.amount - filled), filled, done: done || filled >= g.amount - 0.01 };
+        }).filter(g => !g.done).sort((a, b) => b.to.localeCompare(a.to));
+      }
+    };
+
     PayPulse.qr = {
       make(text) {
         const data = new TextEncoder().encode(text);
@@ -6648,6 +6828,9 @@
         document.getElementById('addSheetTitle').textContent = editTx ? 'Edit transaction' : 'Add transaction';
         document.getElementById('txFormEditId').value = editTx ? editTx.id : '';
         document.getElementById('txDeleteEntryBtn').classList.toggle('hidden', !editTx);
+        document.getElementById('txFromSmsBtn').classList.toggle('hidden', Boolean(editTx));
+        PayPulse.smsUi.gap = '';
+        sheet.style.zIndex = '';
 
         this.setEntryKindInSheet(editTx ? editTx.kind : (options.kind || 'SPENT'));
         this.setKeypadValue(editTx ? String(editTx.amount) : (options.amount ? String(options.amount) : ''));
@@ -6793,6 +6976,8 @@
           recBanner.textContent = warn || '';
           recBanner.classList.toggle('hidden', !warn);
         }
+
+        PayPulse.smsUi.banner();
 
         // Phase 9: Non-blocking Budget Alerts (80% & 100%)
         const alertsBox = document.getElementById('globalAlertsContainer');
@@ -9892,6 +10077,7 @@
             }
             PayPulse.ui.closeTopSheet();
             PayPulse.ui.renderActiveView();
+            PayPulse.smsUi.added(added);
             PayPulse.ui.triggerHeroPulse();
             PayPulse.ui.showToast(`Saved ${formatINR(rawAmt)} · ${purpose}`, () => {
               PayPulse.transactions.remove(added.id);
@@ -10620,6 +10806,7 @@
         PayPulse.ui.openSecondarySheet(sheetHead('📄 Check before importing', `${escapeHtml(c.name)} · ${c.items.length} entries found${c.items.length ? ` · ${PayPulse.calculations.formatShortDate(c.items.map(x => x.date).sort()[0])} – ${PayPulse.calculations.formatShortDate(c.items.map(x => x.date).sort().pop())}` : ''}`) + `
           ${check}
           ${r.unsure ? `<div class="notice-banner warn"><span>${r.unsure} entries don't say whether money came in or went out. They are shown as spent; tap ↕ to change one.</span></div>` : ''}
+          ${c.items.length ? (g => g.length ? `<div class="notice-banner warn"><span>You added ${g.length === 1 ? 'a total' : g.length + ' totals'} for missing payments in these days (${g.map(t => `${formatINR(t.amount)} on ${PayPulse.calculations.formatShortDate(t.date)}`).join(', ')}). If this statement lists those payments one by one, delete the total afterwards so they aren't counted twice.</span></div>` : '')(PayPulse.state.transactions.filter(t => t.source === 'gap' && t.date >= c.items.reduce((a, x) => x.date < a ? x.date : a, '9') && t.date <= c.items.reduce((a, x) => x.date > a ? x.date : a, ''))) : ''}
           ${r.bad.length ? `<details class="card-subtle"><summary style="font-size:12.5px;font-weight:700;">⚠️ ${r.bad.length} rows could not be read and are left out</summary>${r.bad.slice(0, 20).map(b => `<div class="small-muted">Row ${b.row}: ${escapeHtml(b.text)}</div>`).join('')}</details>` : ''}
           <div class="grid-3">
             <div class="card-subtle"><div class="small-muted">Importing</div><strong id="stmtN">${s.n}</strong></div>
@@ -10748,7 +10935,8 @@
     window.PayPulseBack = () => PayPulse.router.handleBackAction();
     window.PayPulseOnNative = (what, payload) => {
       let d = {}; try { d = JSON.parse(payload || '{}'); } catch (e) {}
-      if (what === 'OPEN') {
+      if (what === 'OPEN' && payload === 'bank') PayPulse.smsUi.openWaiting();
+      else if (what === 'OPEN') {
         while (PayPulse.ui.closeTopSheet()) { /* close everything first */ }
         if (payload === 'add') PayPulse.ui.openAddSheet();
         else if (payload === 'goals' || payload === 'upcoming') PayPulse.router.navigate('money', { moneyTab: payload });
@@ -10763,7 +10951,7 @@
         if (next) { if (d.ok) next(); else PayPulse.ui.showToast('Nothing was deleted, because the backup was not saved'); return; }
         PayPulse.ui.showToast(d.ok ? '✓ File saved' : d.cancelled ? 'Not saved: no folder chosen' : '⚠️ The file could not be saved');
         if (d.ok && /\.(json|ppbak)$/i.test(d.name || '')) PayPulse.backups.markSaved();
-      } else if (what === 'PERMISSIONS') PayPulse.android.renderCard();
+      } else if (what === 'PERMISSIONS') { PayPulse.android.renderCard(); PayPulse.smsUi.banner(); }
     };
 
     document.addEventListener('click', (e) => {
@@ -10796,6 +10984,162 @@
       if (!/^[\w.-]{2,}@[A-Za-z][\w.-]*$/.test(v)) { PayPulse.ui.showToast('That doesn\'t look like a UPI ID (name@bank)'); return; }
       PayPulse.state.settings.upiId = v; PayPulse.storage.save();
       PayPulse.owedUi.qr(e.target.dataset.name, Number(e.target.dataset.amount));
+    });
+
+    // -------------------------------------------------------------------------
+    // 18. BANK MESSAGES: confirm screen, missing payments, banner on Home
+    // -------------------------------------------------------------------------
+    PayPulse.smsUi = {
+      cur: null,
+      KINDS: { OUT: [['SPENT', 'Spent'], ['LENT', 'Lent to someone'], ['TRANSFER', 'To my own account']], IN: [['', 'What is this? Choose…'], ['BACK', 'Paid back to me'], ['INCOME', 'Income'], ['REFUND', 'Refund / cashback'], ['TRANSFER', 'From my own account']] },
+      money: n => `<span class="maskable-num">${formatINR(n, n % 1 ? 2 : 0)}</span>`,
+      at: iso => { const [d, t] = iso.split('T'), h = Number(t.slice(0, 2)); return `${PayPulse.calculations.formatShortDate(d)}, ${h % 12 || 12}:${t.slice(3, 5)} ${h < 12 ? 'am' : 'pm'}`; },
+      waiting() { try { return JSON.parse(PayPulse.android.call('getBankMessages') || '[]'); } catch (e) { return []; } },
+      drop(ids) { ids = [...new Set(ids)].filter(Boolean); if (ids.length) PayPulse.android.call('removeBankMessages', JSON.stringify(ids)); },
+
+      openPaste(text = '') {
+        PayPulse.ui.openSecondarySheet(sheetHead('💬 Add from a bank SMS', 'Copy one or more bank messages, then paste them here') + `
+          <form id="smsPasteForm" class="space-y"><textarea id="smsPasteText" rows="6" aria-label="Bank message" placeholder="Paste the bank message here" style="width:100%;font-size:14px;" required>${escapeHtml(text)}</textarea>
+          <button type="submit" class="btn-primary">Read message</button></form>
+          <p class="small-muted">The message text is not stored. PayPulse keeps the amount, date, name, reference number and balance.</p>`);
+      },
+      // msgs: [{ id, text, from, at }]
+      read(msgs) {
+        const good = [], bad = [];
+        msgs.forEach(m => PayPulse.sms.split(m.text).forEach(t => { const r = PayPulse.sms.parse(t, m); r.ids = [m.id]; r.auto = Boolean(m.from); (r.ok ? good : bad).push(r); }));
+        const quiet = bad.filter(b => b.why !== 'unknown'), keep = new Set([...good, ...bad.filter(b => b.why === 'unknown')].flatMap(x => x.ids));
+        this.drop(quiet.flatMap(b => b.ids).filter(i => !keep.has(i)));
+        good.sort((a, b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
+        this.cur = { items: PayPulse.sms.prepare(good), bad, points: good.map(m => PayPulse.sms.point(m)) };
+        this.render();
+      },
+      openWaiting() {
+        const l = this.waiting(), was = this.cur && document.getElementById('smsList') ? new Map(this.cur.items.map(x => [x.ref, x])) : new Map();
+        if (!l.length) { if (PayPulse.sms.gaps().length) { this.cur = { items: [], bad: [], points: [] }; this.render(); } else PayPulse.ui.showToast('No bank messages are waiting'); return; }
+        this.read(l);
+        // A new message arrived while this screen was open: keep what you already chose
+        let kept = false; this.cur.items = this.cur.items.map(x => { const o = was.get(x.ref); if (!o || o.note !== x.note) return x; kept = true; return { ...o, ids: x.ids }; }); if (kept) this.render();
+      },
+
+      row(x, i) {
+        const inn = x.dir === 'IN', cats = Object.keys(DEFAULT_CATEGORIES), opt = (v, l, s) => `<option value="${escapeHtml(v)}" ${v === s ? 'selected' : ''}>${escapeHtml(l)}</option>`;
+        const owe = PayPulse.calculations.computeMoneyOwed().people, small = 'min-height:42px;padding:4px 8px;font-size:13px;';
+        const second = x.kind === 'BACK' ? `<select data-sms-f="person" data-i="${i}" aria-label="Who paid you back" style="${small}">${owe.map(p => opt(p.name, `${p.name} (owes ${formatINR(p.amountOwed)})`, x.person)).join('')}${opt('', owe.length ? 'Someone else' : 'Lowers my spending', x.person)}</select>`
+          : x.kind === 'LENT' ? `<input type="text" data-sms-f="person" data-i="${i}" aria-label="Lent to" placeholder="Lent to (name)" value="${escapeHtml(x.person || x.name)}" style="${small}">`
+          : x.kind === 'SPENT' ? `<select data-sms-f="category" data-i="${i}" aria-label="Category" style="${small}">${cats.map(k => opt(k, k, x.category)).join('')}</select>` : '';
+        return `<div class="card-subtle" style="padding:10px;${x.pick || !x.kind ? '' : 'opacity:.65;'}${!x.kind && !x.note ? 'border-color:var(--amber);' : ''}">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <input type="checkbox" data-sms-pick="${i}" ${x.pick ? 'checked' : ''} ${x.kind ? '' : 'disabled'} aria-label="Save ${escapeHtml(x.name)}" style="width:22px;height:22px;flex-shrink:0;">
+            <input type="text" data-sms-f="name" data-i="${i}" value="${escapeHtml(x.name)}" aria-label="Name" maxlength="40" style="flex:1;min-width:0;font-weight:700;font-size:14px;min-height:42px;padding:4px 8px;">
+            <strong style="font-size:15px;white-space:nowrap;color:${inn ? 'var(--emerald)' : 'var(--text-main)'};">${inn ? '+' : '−'}${this.money(x.amount)}</strong>
+          </div>
+          <div class="small-muted" style="margin:5px 0 6px;">${this.at(`${x.date}T${x.time}`).replace(x.exact ? '' : /, .*/, '')}${x.bank ? ` · ${escapeHtml(x.bank)}` : ''}${x.acc ? ` ··${x.acc}` : ''}${x.dated || x.auto ? '' : ' · no date in the message, so today'}</div>
+          ${x.note || x.hint ? `<div style="font-size:12.5px;font-weight:600;margin-bottom:6px;color:${x.note ? 'var(--amber)' : 'var(--text-muted)'};">${escapeHtml(x.note || x.hint)}</div>` : ''}
+          <div style="display:grid;grid-template-columns:${second ? '1fr 1fr' : '1fr'};gap:6px;">
+            <select data-sms-f="kind" data-i="${i}" aria-label="What is it" style="${small}">${this.KINDS[x.dir].map(([v, l]) => opt(v, l, x.kind)).join('')}</select>${second}
+          </div>
+          <details style="margin-top:6px;"><summary class="small-muted" style="cursor:pointer;padding:4px 0;">Show the message</summary><div class="small-muted" style="overflow-wrap:anywhere;">${escapeHtml(x.text)}</div></details>
+        </div>`;
+      },
+      gapHtml(g, i) {
+        return `<div class="card-subtle space-y" style="border-color:var(--amber);">
+          <div><strong style="font-size:14px;">${this.money(g.left)} ${g.out ? 'left' : 'came into'} ${escapeHtml(g.acc)} without a message</strong>
+          <div class="small-muted">Between ${this.at(g.from)} and ${this.at(g.to)}${g.filled ? ` · ${this.money(g.filled)} of ${this.money(g.amount)} already filled in` : ''}</div></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-primary" data-gap-type="${i}" style="width:auto;min-height:42px;padding:4px 12px;font-size:12.5px;">Enter it</button>
+            <button type="button" class="btn-secondary" data-gap-total="${i}" style="min-height:42px;padding:4px 12px;font-size:12.5px;">Add as one total</button>
+            <button type="button" class="btn-secondary" data-gap-ignore="${i}" style="min-height:42px;padding:4px 12px;font-size:12.5px;">Ignore</button>
+          </div></div>`;
+      },
+      render() {
+        const c = this.cur, n = c.items.filter(x => x.pick).length, ask = c.items.filter(x => !x.kind && !x.note).length, unknown = c.bad.filter(b => b.why === 'unknown'), why = { otp: 'code (OTP)', later: 'payment that has not happened yet', failed: 'failed payment', offer: 'offer or notice' };
+        const quiet = {}; c.bad.filter(b => b.why !== 'unknown').forEach(b => { quiet[b.why] = (quiet[b.why] || 0) + 1; });
+        c.gaps = PayPulse.sms.gaps(c.points); const top = document.getElementById('smsList')?.scrollTop || 0;
+        const nothing = !c.items.length && !c.gaps.length && !unknown.length;
+        PayPulse.ui.openSecondarySheet(sheetHead(c.items.length ? '💬 Save these?' : c.gaps.length ? '🔎 Missing payments' : '💬 Nothing to save', ask ? `${ask} ${ask === 1 ? 'needs' : 'need'} your answer` : '') + `
+          <div id="smsList" class="space-y" style="max-height:62vh;overflow-y:auto;">
+            ${c.items.map((x, i) => this.row(x, i)).join('')}
+            ${unknown.map((b, i) => `<div class="card-subtle space-y"><div class="small-muted">PayPulse can't read this message:</div><div style="font-size:13px;overflow-wrap:anywhere;">${escapeHtml(b.text.slice(0, 260))}</div></div>`).join('')}
+            ${Object.keys(quiet).length ? `<p class="small-muted">Left out: ${Object.entries(quiet).map(([k, v]) => `${v} ${why[k]}${v > 1 ? 's' : ''}`).join(', ')}.</p>` : ''}
+            ${c.gaps.length && c.items.length ? '<h4 class="section-title" style="font-size:14px;padding-top:4px;">🔎 Missing payments</h4>' : ''}
+            ${c.gaps.map((g, i) => this.gapHtml(g, i)).join('')}
+            ${c.gaps.length ? '<p class="small-muted">Found from the balance in your bank messages. Small payments often come without an SMS.</p>' : ''}
+          </div>
+          ${c.items.length ? `<button type="button" class="btn-primary" id="smsSaveBtn" style="min-height:48px;">${n ? `✓ Save ${n === 1 ? '1 entry' : n + ' entries'}` : ask ? 'Decide later' : 'OK, nothing new'}</button>` : nothing || unknown.length ? '<button type="button" class="btn-primary" id="smsSaveBtn" style="min-height:48px;">OK</button>' : ''}`);
+        const l = document.getElementById('smsList'); if (l) l.scrollTop = top;
+      },
+
+      save() {
+        const S = PayPulse.state, c = this.cur, M = PayPulse.sms, before = JSON.stringify([S.transactions, S.settings.bankTrail || []]), picked = c.items.filter(x => x.pick && x.kind), open = c.items.filter(x => !x.kind && !x.note), added = [];
+        picked.forEach(x => {
+          const name = x.name.trim() || 'Bank payment', base = { amount: x.amount, date: x.date, time: x.time, paymentMode: x.mode, merchant: name, purpose: x.purpose || name, source: 'sms', bankRef: x.ref, payeeId: x.payeeId };
+          const add = o => added.push(PayPulse.transactions.normalize({ ...base, ...o, id: PayPulse.transactions.generateId('tx_sms') + added.length }));
+          const mine = { kind: 'TRANSFER', category: 'Transfer', purpose: x.purpose || 'Self Account Transfer' };
+          if (x.mergeId) { const t = S.transactions.find(q => q.id === x.mergeId); if (t && x.kind === 'TRANSFER') { Object.assign(t, mine, { updatedAt: Date.now() }); return; } }
+          if (x.kind === 'BACK') {
+            const settled = x.person ? PayPulse.calculations.recordPersonRepayment(x.person, x.amount) : 0, rest = Math.round((x.amount - settled) * 100) / 100;
+            if (rest > 0.01) add({ kind: 'RECEIVED', amount: rest, category: 'Refund & Cashback', purpose: `Paid back by ${x.person || name}`, isRefund: true });
+            x.handled = true;
+          } else if (x.kind === 'TRANSFER') add({ ...mine, accountFrom: x.dir === 'OUT' ? x.bank : x.other ? x.other.bank : '', accountTo: x.dir === 'IN' ? x.bank : x.other ? x.other.bank : '' });
+          else if (x.kind === 'INCOME') add({ kind: 'RECEIVED', category: 'Salary & Income' });
+          else if (x.kind === 'REFUND') add({ kind: 'RECEIVED', category: 'Refund & Cashback', isRefund: true });
+          else if (x.kind === 'LENT') add({ kind: 'LENT', category: x.category || 'Other', personName: (x.person || name).trim() });
+          else add({ kind: 'SPENT', category: x.category || 'Other' });
+        });
+        // Entries you typed yourself get the bank's reference, so the statement won't bring them again
+        c.items.filter(x => x.typedId && !x.pick).forEach(x => { const t = S.transactions.find(q => q.id === x.typedId); if (t) Object.assign(t, { bankRef: x.ref, payeeId: x.payeeId }); });
+        S.transactions.unshift(...added);
+        const waits = new Set(open.map(x => x.ref)), done = new Map(c.items.filter(x => x.handled || !x.pick).map(x => [x.ref, x.handled ? 1 : 2]));
+        // Which messages came is remembered for the balance check, with what became of them when no entry was made
+        M.remember(c.points.map(p => ({ ...p, ...(done.has(p.k) && !waits.has(p.k) ? { h: done.get(p.k) } : {}) })));
+        [...new Set(added.map(t => t.cycleKey))].forEach(k => PayPulse.alerts.checkAndTriggerAlerts(k));
+        PayPulse.storage.save();
+        const keep = new Set(open.flatMap(x => x.ids)); this.drop([...c.items, ...c.bad].flatMap(x => x.ids).filter(i => !keep.has(i)));
+        if (picked.length && open.length) { this.cur = { items: open, bad: [], points: c.points.filter(p => waits.has(p.k)) }; this.render(); }
+        else { this.cur = null; PayPulse.ui.closeTopSheet(); }
+        PayPulse.ui.renderActiveView();
+        if (picked.length) PayPulse.ui.showToast(`✓ Saved ${picked.length === 1 ? picked[0].name : picked.length + ' entries'}${open.length ? ` · ${open.length} left` : ''}`, () => { [S.transactions, S.settings.bankTrail] = JSON.parse(before); PayPulse.storage.save(); PayPulse.ui.renderActiveView(); });
+      },
+      gapAct(i, what) {
+        const g = this.cur.gaps[i], S = PayPulse.state, date = g.to.slice(0, 10), time = g.to.slice(11);
+        // The messages on this screen count even when they are saved later
+        if (what === 'ignore') { S.settings.bankIgnored = [...(S.settings.bankIgnored || []), g.key].slice(-200); PayPulse.storage.save(); PayPulse.ui.renderHeaderAndAlerts(); this.after(); }
+        else if (what === 'total') { PayPulse.transactions.add({ kind: g.out ? 'SPENT' : 'RECEIVED', amount: g.left, date, time, category: g.out ? 'Other' : 'Salary & Income', purpose: g.out ? 'Small payments' : 'Unknown credit', merchant: '', paymentMode: 'UPI', source: 'gap', gapKey: g.key }); PayPulse.ui.renderActiveView(); this.after(); }
+        else { PayPulse.ui.openAddSheet({ kind: g.out ? 'SPENT' : 'RECEIVED', amount: g.left }); this.gap = this._gapKey = g.key; document.getElementById('txDateInput').value = date; document.getElementById('txTimeInput').value = time; document.getElementById('universalAddSheet').style.zIndex = '110'; }
+      },
+      // An entry made with "Enter it"
+      added(tx) { if (!this.gap || !tx) return; const t = PayPulse.state.transactions.find(q => q.id === tx.id); this.gap = ''; if (t) { t.gapKey = this._gapKey; PayPulse.storage.save(); } this.after(); },
+      after() { if (this.cur && (this.cur.items.length || PayPulse.sms.gaps(this.cur.points).length)) this.render(); else { this.cur = null; PayPulse.ui.closeTopSheet(); } },
+      banner() {
+        const el = document.getElementById('bankBanner'); if (!el) return;
+        const n = this.waiting().length, g = PayPulse.sms.gaps(), m = document.getElementById('bankCardState');
+        const text = [n ? `💬 ${n} bank ${n === 1 ? 'message' : 'messages'} to check` : '', g.length ? `🔎 ${this.money(g.reduce((s, x) => s + x.left, 0))} moved without a message` : ''].filter(Boolean).join(' · ');
+        el.classList.toggle('hidden', !text); if (text) el.innerHTML = `<span>${text}</span><button type="button" class="btn-primary" id="bankBannerBtn" style="width:auto;min-height:40px;padding:4px 14px;font-size:12.5px;">Check</button>`;
+        if (m) m.innerHTML = PayPulse.android.has('getInfo') && !PayPulse.android.has('getBankMessages') ? 'Sharing needs the newest app (APK 3.1) from GitHub. Pasting works already.' : text || 'Nothing is waiting';
+      }
+    };
+    document.addEventListener('click', (e) => {
+      const at = s => e.target.closest(s), U = PayPulse.smsUi; let b;
+      if (at('#smsSaveBtn')) U.save();
+      else if ((b = at('[data-gap-type]'))) U.gapAct(b.dataset.gapType, 'type');
+      else if ((b = at('[data-gap-total]'))) U.gapAct(b.dataset.gapTotal, 'total');
+      else if ((b = at('[data-gap-ignore]'))) U.gapAct(b.dataset.gapIgnore, 'ignore');
+      else if (at('#bankBannerBtn') || at('#bankWaitingBtn')) U.openWaiting();
+      else if (at('#bankPasteBtn')) U.openPaste();
+      else if (at('#txFromSmsBtn')) { PayPulse.ui.closeTopSheet(); U.openPaste(); }
+    });
+    document.addEventListener('change', (e) => {
+      const d = e.target.dataset, c = PayPulse.smsUi.cur; if (!c) return;
+      if (d.smsPick !== undefined) { c.items[d.smsPick].pick = e.target.checked; PayPulse.smsUi.render(); }
+      else if (d.smsF) {
+        const x = c.items[d.i]; x[d.smsF] = e.target.value; if (d.smsF === 'category') x.purpose = '';
+        if (d.smsF === 'kind') { if (!x.note) x.pick = Boolean(x.kind); else if (!x.kind) x.pick = false; if (x.kind === 'SPENT' && (!x.category || x.category === 'Transfer')) x.category = 'Other'; if (x.kind === 'BACK' && !x.person) x.person = (PayPulse.calculations.computeMoneyOwed().people[0] || {}).name || ''; PayPulse.smsUi.render(); }
+      }
+    });
+    document.addEventListener('submit', (e) => {
+      if (e.target.id !== 'smsPasteForm') return;
+      e.preventDefault(); const text = document.getElementById('smsPasteText').value;
+      if (text.trim()) PayPulse.smsUi.read([{ id: '', text }]);
     });
 
     // Start: read the phone's database first, then build the screen
