@@ -21,6 +21,9 @@ await test('Common Kotak, Axis and other wordings', async () => {
     ['INR 640.00 debited\nA/c no. XX2222\n20-12-26, 10:18:05\nUPI/P2M/600000000013/DEMO STORES\nNot you? SMS BLOCKUPI Cust ID to 910000000000\nAxis Bank', { dir: 'OUT', amount: 640, date: '2026-12-20', time: '10:18', bank: 'Axis', acc: '2222', ref: '600000000013', bal: null, name: 'Demo Stores', mode: 'UPI' }],
     ['INR 900.00 credited to A/c no. XX2222 on 20-12-26 at 10:18:05 IST. Info - UPI/P2A/600000000014/ASHA DEMO. Axis Bank', { dir: 'IN', amount: 900, date: '2026-12-20', time: '10:18', bank: 'Axis', acc: '2222', ref: '600000000014', bal: null, name: 'Asha Demo', mode: 'UPI' }],
     ['Spent INR 1,249.00 on Axis Bank Card no. XX3333 on 20-Dec-26 19:40:11 at Demo Mart. Avl Limit: INR 50,000.00', { dir: 'OUT', amount: 1249, date: '2026-12-20', time: '19:40', bank: 'Axis', acc: '3333', ref: '', bal: null, name: 'Demo Mart', mode: 'Card' }],
+    ['Spent INR 26\nAxis Bank Card no. XX3333\n20-12-26 08:48:01 IST\nDEMOTEASTALL\nNot you? SMS BLOCK 3333 to 910000000000', { dir: 'OUT', amount: 26, date: '2026-12-20', time: '08:48', bank: 'Axis', acc: '3333', ref: '', bal: null, name: 'Demoteastall', mode: 'Card' }],
+    ['Spent INR 1,249.50\nAxis Bank Card no. XX3333\n20-12-26 08:48:01 IST\nDEMO MART 24\nAvl Limit: INR 50,000.00\nNot you? SMS BLOCK 3333 to 910000000000', { dir: 'OUT', amount: 1249.5, date: '2026-12-20', time: '08:48', bank: 'Axis', acc: '3333', ref: '', bal: null, name: 'Demo Mart 24', mode: 'Card' }],
+    ['Spent INR 500\nAxis Bank Card no. XX3333\n20-12-26 08:48:01 IST\nSWIGGY\nNot you? SMS BLOCK 3333 to 910000000000', { dir: 'OUT', amount: 500, date: '2026-12-20', time: '08:48', bank: 'Axis', acc: '3333', ref: '', bal: null, name: 'Swiggy', mode: 'Card' }],
     ['ICICI Bank Acct XX444 debited for Rs 598.10 on 20-Dec-26; Demo Pizza credited. UPI:600000000015-ICICI Bank.', { dir: 'OUT', amount: 598.1, date: '2026-12-20', time: '12:00', bank: 'ICICI', acc: '444', ref: '600000000015', bal: null, name: '', mode: 'UPI' }],
     ['Rs.2000 withdrawn from A/c XX2222 at DEMO ATM on 20-12-2026 08:01. Avl Bal Rs.12,000.50. Never share OTP or PIN with anyone. - Axis Bank', { dir: 'OUT', amount: 2000, date: '2026-12-20', time: '08:01', bank: 'Axis', acc: '2222', ref: '', bal: 12000.5, name: 'Cash withdrawal', mode: 'Cash' }],
     ['Dear Customer, Rs.450 credited to your A/c XX1111 on 20/12/2026 towards refund from DEMO SHOP. Bal: INR 900.00. Kotak Bank', { dir: 'IN', amount: 450, date: '2026-12-20', time: '12:00', bank: 'Kotak', acc: '1111', ref: '', bal: 900, name: 'Demo Shop', mode: 'Bank' }]
@@ -44,6 +47,14 @@ await test('Paste, confirm, save: a shop is ticked, a person has to be answered'
 await test('Message text and card details are not stored', async () => { const s = await P.evaluate(async () => (await PayPulse.db.run('kv', 'readonly', s => s.getAll())).join('')); ok(s.includes('600000000001'), 'reference missing'); ok(!/Current AVBL|linked to/.test(s), 'message text stored'); });
 await test('Undo brings back exactly what was there', async () => { await paste(P, tmb('debit', '50.00', '21-12-2026 11:00 AM', 'shop.demo@okexample', '600000000004', '5250.00')); await P.click('#smsSaveBtn'); eq((await txs(P)).length, 3); await P.evaluate(() => _undo()).catch(() => P.click('#toastUndoBtn', { timeout: 1500 })); eq((await txs(P)).length, 2); });
 await one.close();
+
+await test('Axis card: two equal payments stay two, the shop is remembered, the same SMS is not saved twice', async () => {
+  const c = t => `Spent INR 26\nAxis Bank Card no. XX3333\n20-12-26 ${t} IST\nDEMOTEASTALL\nNot you? SMS BLOCK 3333 to 910000000000`, d = await phone({ today: TODAY }), p = d.page;
+  await paste(p, c('08:48:01') + '\n' + c('17:02:10')); eq(await p.evaluate(() => PayPulse.smsUi.cur.items.length), 2); await p.selectOption('[data-sms-f="category"][data-i="0"]', 'Food & Dining'); await p.selectOption('[data-sms-f="category"][data-i="1"]', 'Food & Dining'); await p.click('#smsSaveBtn');
+  eq((await txs(p)).map(t => [t[0], t[1], t[2], t[4], t[6]]), [['SPENT', 26, 'Food & Dining', 'Card', '17:02'], ['SPENT', 26, 'Food & Dining', 'Card', '08:48']]);
+  await paste(p, c('08:48:01')); ok(/Already in PayPulse/.test(await p.textContent('#smsList')), 'twice'); await p.evaluate(() => PayPulse.ui.closeTopSheet());
+  await paste(p, c('19:30:00')); eq(await p.evaluate(() => { const x = PayPulse.smsUi.cur.items[0]; return [x.category, x.hint]; }), ['Food & Dining', 'Same as last time']); await d.close();
+});
 
 await test('Name and category given once are remembered, also after a restart', async () => {
   const d = await phone({ today: TODAY }); let p = d.page; await paste(p, tmb('debit', '40.00', '20-12-2026 08:00 AM', 'q10203040@ybl', '600000000041', '900.00'));

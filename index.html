@@ -5414,7 +5414,7 @@
 
       // One text can hold several messages (copied together)
       split(text) {
-        const out = [], start = /(?<=TMB|[a-z.])(?=Your A\/c No)|(?=\b(?:your a\/?c|your account|sent rs|received rs|(?:rs\.?|inr|₹)\s?[\d,.]+\s+(?:is |has been |was )?(?:debited|credited|sent|paid|spent|received|withdrawn))\b)/i;
+        const out = [], start = /(?<=TMB|[a-z.])(?=Your A\/c No)|(?=\b(?:your a\/?c|your account|(?:sent|received|spent) (?:rs|inr|₹)|(?:rs\.?|inr|₹)\s?[\d,.]+\s+(?:is |has been |was )?(?:debited|credited|sent|paid|spent|received|withdrawn))\b)/i;
         let head = '';
         this.norm(text).split(/\n\s*\n/).flatMap(p => p.split(start)).map(p => p.trim()).filter(Boolean).forEach(p => {
           const full = this.amountOf(p) > 0 && this.VERB.test(p);
@@ -5469,7 +5469,9 @@
         const plain = flat.replace(/\S+@\S+/g, ' '), tail = plain.slice(-46), bank = (this.BANKS.find(b => b[1].test(meta.from || '')) || this.BANKS.find(b => b[1].test(tail)) || this.BANKS.find(b => b[1].test(plain.replace(/\b[A-Z]{3,6} a\/c linked/gi, ''))) || [''])[0];
         const balM = flat.match(/bal(?:ance)?\b[^.;₹]{0,40}?(?:\brs\.?|\binr|₹)\s*\.?\s*(\d[\d,]*(?:\.\d{1,2})?)/i) || flat.match(/bal(?:ance)?\b[^\da-z]{0,6}(?:is)?[^\da-z]{0,4}(\d[\d,]*\.\d{1,2})/i), balance = balM && !/limit/i.test(balM[0]) ? this.num(balM[1]) : null;
         if (!ref && balance === null && /\b(offers?|apply|pre.?approved|eligible|click|t&c|up ?to|win|get (?:rs|inr|flat))\b/i.test(flat)) return no('offer');
-        const info = up ? up[2].trim() : vpa ? '' : ((flat.match(dir === 'OUT' ? /\b(?:to|at|towards)\s+([A-Za-z][\w &.'*-]{2,38}?)(?=\s+(?:on|dt|thru|via|ref|upi|avl|bal|using|from|not)\b|[.,;(]|$)/ : /\b(?:from|by)\s+([A-Za-z][\w &.'*-]{2,38}?)(?=\s+(?:on|dt|thru|via|ref|upi|avl|bal|to|not)\b|[.,;(]|$)/) || [])[1] || '');
+        // Axis cards: the shop stands on a line of its own, right after the date and time
+        const line = dir === 'OUT' && !up && !vpa ? (flat.match(/\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]m)?\s*(?:IST)?\s+(?!(?:at|on|to|by|for|from|via|not|avl|avbl|avail|bal|ref|upi|info|sms|call|if)\b)([A-Z0-9][^\n]{1,38}?)\s+(?=not you|avl|avbl|available|sms block|if not)/i) || [])[1] || '' : '';
+        const info = up ? up[2].trim() : line && /[a-z]{2}/i.test(line) ? line.replace(/[.,;:\s]+$/, '') : vpa ? '' : ((flat.match(dir === 'OUT' ? /\b(?:to|at|towards)\s+([A-Za-z][\w &.'*-]{2,38}?)(?=\s+(?:on|dt|thru|via|ref|upi|avl|bal|using|from|not)\b|[.,;(]|$)/ : /\b(?:from|by)\s+([A-Za-z][\w &.'*-]{2,38}?)(?=\s+(?:on|dt|thru|via|ref|upi|avl|bal|to|not)\b|[.,;(]|$)/) || [])[1] || '');
         const atm = dir === 'OUT' && (/withdrawn/i.test(v[1]) || /\bATM\b|cash (?:wdl|withdrawal)/i.test(flat)), who = atm ? { name: 'Cash withdrawal', sure: true } : this.nameOf(vpa, /^(your|a\/c|ac|acct|account|vpa|upi|bank|kotak|axis|tmb|block)\b/i.test(info) ? '' : info);
         const w = this.when(t, meta.at, meta.from);
         let h = 5381; for (const c of flat) h = (h * 33 ^ c.charCodeAt(0)) >>> 0;
